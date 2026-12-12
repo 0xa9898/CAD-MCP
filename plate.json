@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {"type":"extrude","name":"Base","op":"new","plane":"XY","end":15,
+     "profiles":[{"type":"rectangle","name":"Plate","origin":[0,0],"size":[200,100]}]},
+    {"type":"extrude","name":"Holes","op":"cut","plane":"XY","start":-1,"end":"Base_End+1",
+     "profiles":[
+       {"type":"circle","name":"A1","center":[15,15],"diameter":10},
+       {"type":"circle","name":"A2","center":["Plate_W-A1_X","A1_Y"],"diameter":"A1_D"},
+       {"type":"circle","name":"A3","center":["A1_X","Plate_H-A1_Y"],"diameter":"A1_D"},
+       {"type":"circle","name":"A4","center":["A2_X","A3_Y"],"diameter":"A1_D"}
+     ]}
+  ],
+  "step":true
+}

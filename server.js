@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {compileFreeform,freeformInput} from './freeform.js';
+import {sketchInput,editInput,compileSketch,compileChanges} from './sketch.js';
+import {mouseFeatures} from './mouse.js';
 import {z} from 'zod';
 import {serve, submit, localFile, required, tail} from './jobs.js';
 
@@ -26,41 +29,94 @@ function feature(s) {
   return 'uf.Modl.CreateCyl1(' + args + length(s.height) + ', ' + length(s.diameter) + ', ' + vec(axis) + ', feat)';
 }
 
-function run({features,part,step=false}) {
+function freeform({features,step}) {
+  return run({geometry:compileFreeform(features),step});
+}
+
+function verifyStep(file, geometry) {
+  if (!tail(file,256).includes('END-ISO-10303-21')) throw Error('Incomplete STEP');
+  const fd = fs.openSync(file,'r');
+  const buf = Buffer.alloc(65536);
+  let prev = '', solids = 0, sheets = 0;
+  try {
+    let n;
+    while ((n = fs.readSync(fd,buf,0,buf.length,null)) > 0) {
+      const chunk = prev + buf.toString('ascii',0,n);
+      for (const match of chunk.matchAll(/\b(MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|OPEN_SHELL)\s*\(/gi)) {
+        if (match.index + match[0].length <= prev.length) continue;
+        if (match[1].toUpperCase() === 'OPEN_SHELL') sheets++;
+        else solids++;
+      }
+      prev = chunk.slice(-64);
+    }
+  } finally { fs.closeSync(fd); }
+  if (!geometry && !solids) throw Error('No solid BREP in STEP. Check model.log');
+  if (geometry && (solids < geometry.solids || sheets < geometry.sheets))
+    throw Error('Missing STEP geometry. Check model.log');
+}
+
+function run({features,part,geometry,sketch,step=false}) {
   if (features && features[0].op !== 'new') throw Error('First feature must use new');
   if (step && !fs.existsSync(settings)) throw Error('STEP settings unavailable: ' + settings);
   const source = part ? localFile(part,['.prt']) : '';
-  return submit(features ? 'create' : 'inspect', exe, dir => {
+  const edit = !!(sketch && source);
+  const kind = edit ? 'edit' : sketch ? 'sketch' : geometry ? 'freeform' : features ? 'create' : 'inspect';
+  return submit(kind, exe, dir => {
     const template = fs.readFileSync(path.join(import.meta.dirname,'model.vb'),'utf8');
-    const journal = template.replace("' FEATURES", features?.map(feature).join('\n') || '');
+    let journal;
+    let input = source;
+    if (sketch) {
+      if (edit) {
+        input = path.join(dir,'model.prt');
+        fs.copyFileSync(source,input,fs.constants.COPYFILE_EXCL);
+      }
+      const builder = fs.readFileSync(path.join(import.meta.dirname,'sketch.vb'),'utf8');
+      journal = template.replace(edit ? "' EDIT COPY" : "' FEATURES",'SketchModel.Build(p,folder)') +
+        '\n' + builder.replace("' STEPS",sketch);
+    } else if (geometry) {
+      fs.writeFileSync(path.join(dir,'shape.dat'),geometry.data);
+      journal = template.replace("' FEATURES",'Freeform.Build(p,folder)') +
+        '\n' + fs.readFileSync(path.join(import.meta.dirname,'freeform.vb'),'utf8');
+    } else {
+      journal = template.replace("' FEATURES", features?.map(feature).join('\n') || '');
+    }
     fs.writeFileSync(path.join(dir,'run.vb'),journal);
-    return {args:['run.vb'],env:{MCP_PART:source,MCP_STEP:step ? settings : ''}};
+    return {args:['run.vb'],env:{MCP_PART:input,MCP_EDIT_COPY:edit ? "1" : "0",MCP_SHEETS:geometry?.sheets ? '1' : '0',MCP_STEP:step ? settings : ''}};
   }, dir => {
-    const output = {part:source || required(dir,'model.prt'),
+    const output = {part:source && !edit ? source : required(dir,'model.prt'),
       summary:tail(required(dir,'summary.txt'),16384)};
+    if (sketch) {
+      if (!/Bodies: 1\b/.test(output.summary) || !/solid=True/.test(output.summary)) throw Error('Expected one sketch-based solid');
+      output.history = fs.readFileSync(required(dir,'history.txt'),'utf8').trim().split(/\r?\n/)
+        .filter(line=>/^(Sketch|Feature|Expression|Circle) /.test(line));
+    }
+    if (geometry) {
+      const solids = output.summary.match(/solid=True/g)?.length ?? 0;
+      const sheets = output.summary.match(/solid=False/g)?.length ?? 0;
+      if (geometry.solids !== solids || geometry.sheets !== sheets) throw Error('Unexpected NX body count');
+      const checks = fs.readFileSync(required(dir,'checks.txt'),'utf8').trim().split(/\r?\n/);
+      output.geometry = {solids,sheets, bounds:checks.filter(x=>x.includes(' min=')),
+        interference:checks.filter(x=>x.startsWith('INTERFERENCE ')).map(x=>x.split(' ').slice(1))};
+    }
     if (step) {
       output.step = required(dir,'model.stp');
-      if (!tail(output.step,256).includes('END-ISO-10303-21')) throw Error('Incomplete STEP');
-      const fd = fs.openSync(output.step,'r');
-      const buf = Buffer.alloc(65536);
-      let prev = '';
-      let found = false;
-      try {
-        let n;
-        while ((n = fs.readSync(fd,buf,0,buf.length,null)) > 0) {
-          const chunk = buf.toString('ascii',0,n);
-          if (/(MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS)\s*\(/i.test(prev + chunk)) { found = true; break; }
-          prev = chunk.slice(-64);
-        }
-      } finally { fs.closeSync(fd); }
-      if (!found) throw Error('No solid BREP in STEP. Check model.log');
+      verifyStep(output.step,geometry);
     }
     return output;
   });
 }
 
 const tools = [
-  ['create','Create a millimetre NX part. Ordered features, first op new. Use add/cut on a single solid. Block size XYZ from minimum corner, cylinder from base center along positive axis. Poll nx10_job.',
+  ['sketch','Preferred for editable NX parts. One native dimensioned sketch per step then extrude (start/end offsets, mm) or revolve (axis U or V through origin, degrees). First new then add/cut. Plane UV: XY, XZ or YZ. Name profiles and steps uniquely. Lengths accept numbers or previous dimensions with optional + or - term, e.g. Plate_W-Hole_X. Suffixes _X/_Y offsets (omitted for fixed origin), _W/_H, _D, _Start/_End. Poll nx10_job.',
+    sketchInput,({steps,step})=>run({sketch:compileSketch(steps),step})],
+  ['edit_dimensions','Edit independent named dim_ expressions on a new copy of an nx10_sketch PRT. Pass the absolute part path and changes like [{name:"Plate_W",value:220}] without dim_ prefix. Formula-driven values follow their sources. Poll nx10_job.',
+    editInput,({changes,part,step})=>run({part,step,sketch:compileChanges(changes)})],
+  ['freeform','Create named NX bodies in mm. surface: rectangular poles[row][column][x,y,z]. skin: layers of matching pole grids, first and last plus side boundaries sewn solid. Clamped uniform B-splines up to cubic. Block/cylinder optional all-edge fillet. Cut consumes target and tool, names results in NX order. RGB 0..1. Poll nx10_job.',
+    freeformInput,freeform],
+  ['mouse','Build the adult right-hand mouse with 12 bodies, sculpted grip, split buttons and ribbed wheel. Uniform scale defaults to 1 (122 x 74 x 46 mm). Poll nx10_job.',
+    {scale:z.number().min(0.5).max(2).default(1),step:z.boolean().default(false)},
+    ({scale,step})=>freeform({features:freeformInput.features.parse(mouseFeatures(scale)),step})],
+  ['create','Direct block/cylinder primitives. Prefer nx10_sketch when later editing is needed. Ordered mm features, first op new. Use add/cut on a single solid. Block size XYZ from minimum corner, cylinder from base center along positive axis. Poll nx10_job.',
     {features:z.array(shape).min(1).max(100),step:z.boolean().default(false)},run],
   ['inspect','Open an absolute local .prt in a separate NX session without saving. Report units, bodies, approximate XYZ bounds and face counts. Optional STEP AP214 export. Poll nx10_job.',
     {part:z.string().min(1),step:z.boolean().default(false)},run]

@@ -1,6 +1,8 @@
 Option Strict Off
 Imports System
 Imports System.IO
+Imports System.Globalization
+Imports System.Collections.Generic
 Imports NXOpen
 Imports NXOpen.UF
 
@@ -17,14 +19,17 @@ Module Model
                 p = nx.Parts.NewDisplay(src, Part.Units.Millimeters)
                 Dim feat As Tag = Tag.Null
                 ' FEATURES
-                p.ModelingViews.WorkView.Fit()
-                Dim saved As PartSaveStatus = p.Save(BasePart.SaveComponents.False, BasePart.CloseAfterSave.False)
-                If saved.NumberUnsavedParts > 0 Then Throw New Exception("Unsaved parts")
-                saved.Dispose()
             Else
                 Dim loaded As PartLoadStatus = Nothing
                 p = nx.Parts.OpenDisplay(src, loaded)
                 loaded.Dispose()
+                ' EDIT COPY
+            End If
+            If String.IsNullOrEmpty(Environment.GetEnvironmentVariable("MCP_PART")) OrElse Environment.GetEnvironmentVariable("MCP_EDIT_COPY")="1" Then
+                p.ModelingViews.WorkView.Fit()
+                Using saved As PartSaveStatus = p.Save(BasePart.SaveComponents.False, BasePart.CloseAfterSave.False)
+                    If saved.NumberUnsavedParts > 0 Then Throw New Exception("Unsaved parts")
+                End Using
             End If
             Using report As New StreamWriter(Path.Combine(folder, "summary.txt"))
                 report.WriteLine("Units: " & p.PartUnits.ToString())
@@ -49,6 +54,7 @@ Module Model
                 writer.InputFile = src
                 writer.OutputFile = Path.Combine(folder, "model.stp")
                 writer.ObjectTypes.Solids = True
+                If Environment.GetEnvironmentVariable("MCP_SHEETS") = "1" Then writer.ObjectTypes.Surfaces = True
                 writer.ProcessHoldFlag = True
                 writer.Commit()
                 writer.Destroy()
