@@ -10,12 +10,14 @@ Module SketchModel
     Private trace As StreamWriter
     Private Const updateMode As SmartObject.UpdateOption = SmartObject.UpdateOption.WithinModeling
 
+    Private offset As Double
     Private Function pt(x As Double,y As Double) As Point3d
-        Return New Point3d(x*u.X+y*v.X,x*u.Y+y*v.Y,x*u.Z+y*v.Z)
+        Return New Point3d(x*u.X+y*v.X+offset*normal.X,x*u.Y+y*v.Y+offset*normal.Y,x*u.Z+y*v.Z+offset*normal.Z)
     End Function
 
-    Private Sub beginProfile(label As String, planeName As String)
+    Private Sub beginProfile(label As String, planeName As String,Optional distance As Double=0)
         trace.WriteLine("Creating " & label & " on " & planeName)
+        offset=0
         Select Case planeName
         Case "XY"
             u=New Vector3d(1,0,0)
@@ -56,6 +58,27 @@ Module SketchModel
             If TypeOf entity Is DisplayableObject Then CType(entity,DisplayableObject).Blank()
         Next
         If plane Is Nothing OrElse axis Is Nothing Then Throw New Exception("Missing datum")
+        If distance<>0 Then
+            Dim db As Features.DatumPlaneBuilder=work.Features.CreateDatumPlaneBuilder(Nothing)
+            Try
+                Dim pl As Plane=db.GetPlane()
+                pl.SetMethod(PlaneTypes.MethodType.Distance)
+                pl.SetGeometry(New NXObject(){plane})
+                pl.SetFlip(False)
+                pl.SetExpression(distance.ToString(CultureInfo.InvariantCulture))
+                pl.Evaluate()
+                Dim dp As Features.DatumPlaneFeature=CType(db.CommitFeature(),Features.DatumPlaneFeature)
+                dp.SetName("PL_" & label)
+                dimension(pl.Expression,label & "_Offset","")
+                plane=dp.DatumPlane
+                plane.Blank()
+                Dim n As Vector3d=plane.Normal
+                flip=n.X*normal.X+n.Y*normal.Y+n.Z*normal.Z<0
+            Finally
+                db.Destroy()
+            End Try
+        End If
+        offset=If(planeName="XZ",-distance,distance)
         sk=work.Sketches.CreateSketch("SK_" & label,plane,axis,u,AxisOrientation.Horizontal,Sense.Forward,If(flip,PlaneNormalOrientation.Inward,PlaneNormalOrientation.Outward))
         sk.Activate(Sketch.ViewReorient.False)
         sk.Feature.SetName("SK_" & label)
@@ -227,7 +250,10 @@ Module SketchModel
         work.Expressions.Edit(expr,rhs)
     End Sub
 
+    ' SURFACE METHODS
+
     Private Sub verify()
+        Dim isSurfaceModel As Boolean=False
         For Each feat As Features.Feature In work.Features
             Dim errors As String()=feat.GetFeatureErrorMessages()
             If errors.Length>0 Then Throw New Exception(feat.Name & ": " & String.Join(", ",errors))
@@ -237,24 +263,47 @@ Module SketchModel
                 Dim state As Sketch.Status=profile.GetStatus(dof)
                 trace.WriteLine("Sketch " & profile.Name & " " & state.ToString() & " dof=" & dof)
                 For Each geom As NXObject In profile.GetAllGeometry()
-                    If TypeOf geom Is Arc Then
+                    If TypeOf geom Is Spline Then
+                        isSurfaceModel=True
+                        Dim poles() As Point3d=CType(geom,Spline).Get3DPoles()
+                        For index As Integer=0 To poles.Length-1
+                            Dim p As Point3d=poles(index)
+                            trace.WriteLine(String.Format(CultureInfo.InvariantCulture,"Pole {0} {1} {2:F5} {3:F5} {4:F5}",profile.Name,index+1,p.X,p.Y,p.Z))
+                        Next
+                    ElseIf TypeOf geom Is Arc Then
                         Dim a As Arc=CType(geom,Arc)
                         trace.WriteLine(String.Format(CultureInfo.InvariantCulture,"Circle {0} {1} {2} D={3}",a.CenterPoint.X,a.CenterPoint.Y,a.CenterPoint.Z,2*a.Radius))
                     End If
                 Next
-            ElseIf TypeOf feat Is Features.Extrude OrElse TypeOf feat Is Features.Revolve Then
+            ElseIf TypeOf feat Is Features.BodyFeature OrElse TypeOf feat Is Features.DatumPlaneFeature Then
                 trace.WriteLine("Feature " & feat.Name & " " & feat.GetType().Name & " parents=" & feat.GetParents().Length)
             End If
         Next
         For Each expr As Expression In work.Expressions
             If expr.Name.StartsWith("dim_") Then trace.WriteLine("Expression " & expr.Name & "=" & expr.RightHandSide & " value=" & expr.Value.ToString(CultureInfo.InvariantCulture))
         Next
-        Dim n As Integer=0
-        For Each solid As Body In work.Bodies
-            If Not solid.IsSolidBody Then Throw New Exception("Expected solid body")
-            n+=1
+        Dim solids As Integer=0, sheets As Integer=0
+        For Each item As Body In work.Bodies
+            If item.IsBlanked Then Continue For
+            If item.IsSolidBody Then
+                solids+=1
+            Else
+                sheets+=1
+            End If
+            Dim faults As Integer
+            Dim codes() As Integer=Nothing
+            Dim owners() As Tag=Nothing
+            Dim modl As UFModl=UFSession.GetUFSession().Modl
+            modl.AskBodyConsistency(item.Tag,faults,codes,owners)
+            If faults>0 Then Throw New Exception("Geometry consistency fault " & codes(0))
+            Dim lower(2),directions(2,2),size(2) As Double
+            modl.AskBoundingBoxExact(item.Tag,Tag.Null,lower,directions,size)
+            trace.WriteLine(String.Format(CultureInfo.InvariantCulture,"Envelope {0:F5} {1:F5} {2:F5}",size(0),size(1),size(2)))
         Next
-        If n<>1 Then Throw New Exception("Expected one solid, got " & n)
+        If Not isSurfaceModel AndAlso (solids<>1 OrElse sheets<>0) Then Throw New Exception("Expected one solid")
+        If solids+sheets=0 Then Throw New Exception("No visible output")
+        trace.WriteLine("Visible " & solids & " " & sheets)
+        If sheets>0 Then Environment.SetEnvironmentVariable("MCP_SHEETS","1")
     End Sub
 
     Public Sub Build(p As Part,folder As String)

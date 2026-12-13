@@ -1,8 +1,8 @@
 import {z} from 'zod';
 
-const id = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,17}$/);
+export const id = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,17}$/);
 const number = z.number().min(-1e6).max(1e6);
-const pair = z.array(number).length(2);
+export const pair = z.array(number).length(2);
 const dimName = /^[A-Za-z][A-Za-z0-9_]{0,24}$/;
 const length = z.union([number,z.string().max(55).regex(/^[A-Za-z][A-Za-z0-9_]*(?:[+-](?:[A-Za-z][A-Za-z0-9_]*|\d+(?:\.\d+)?))?$/)]);
 const location = z.array(length).length(2);
@@ -26,7 +26,7 @@ export const editInput = {
   step:z.boolean().default(false)
 };
 
-function literal(x) {
+export function literal(x) {
   if (!Number.isFinite(x) || Math.abs(x)>1e6 || (x!==0 && Math.abs(x)<1e-8))
     throw Error('Dimension out of range');
   return x.toFixed(8);
@@ -34,12 +34,12 @@ function literal(x) {
 
 // Only serialize whitelisted names and numbers. References resolve to earlier
 // dimensions, so expressions cannot inject code, call functions or form cycles.
-function quoted(s) {
+export function quoted(s) {
   if (!/^[A-Za-z0-9_.+\-]*$/.test(s)) throw Error('Invalid dimension token');
   return '"'+s+'"';
 }
 
-export function compileSketch(steps) {
+export function compileSketch(steps,afterSolid=false) {
   const lines = [];
   const dims = new Map(), names = new Set();
   let curves = 0;
@@ -64,7 +64,7 @@ export function compileSketch(steps) {
     return quoted(d.formula || literal(d.value));
   }
   for (const [i,s] of steps.entries()) {
-    if ((i===0) !== (s.op==='new')) throw Error('Use new only for the first step');
+    if ((i===0 && !afterSolid) !== (s.op==='new')) throw Error('Use new only for the first step');
     unique(s.name);
     const label=quoted(s.name);
     lines.push('beginProfile('+label+','+quoted(s.plane)+')');

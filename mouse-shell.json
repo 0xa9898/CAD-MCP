@@ -1,0 +1,23 @@
+{
+  "sketches": [
+    {"name":"Tail","plane":"XZ","offset":-59,"poles":[[-15,7],[-14,10],[-10,12],[-2,13],[7,12],[13,10],[15,7]]},
+    {"name":"Heel","plane":"XZ","offset":-51,"poles":[[-28,10],[-27,19],[-18,25],[-4,28],[12,24],[24,18],[28,9]]},
+    {"name":"Rear","plane":"XZ","offset":-35,"poles":[[-34,14],[-34,27],[-22,37],[-5,41],[15,36],[30,25],[34,12]]},
+    {"name":"Palm","plane":"XZ","offset":-15,"poles":[[-34,18],[-34,32],[-23,43],[-7,47],[15,41],[31,29],[35,14]]},
+    {"name":"Waist","plane":"XZ","offset":1,"poles":[[-30,20],[-30,32],[-22,41],[-6,44],[14,39],[30,27],[34,14]]},
+    {"name":"Split","plane":"XZ","offset":15,"poles":[[-29,18],[-29,29],[-20,35],[-4,38],[14,34],[29,24],[32,14]]},
+    {"name":"Wheel","plane":"XZ","offset":35,"poles":[[-30,16],[-30,25],[-19,29],[-2,30],[16,27],[30,22],[32,14]]},
+    {"name":"Keys","plane":"XZ","offset":52,"poles":[[-30,14],[-30,21],[-17,21],[-1,23],[15,20],[29,19],[31,12]]},
+    {"name":"Nose","plane":"XZ","offset":60,"poles":[[-24,11],[-24,16],[-15,17],[-1,18],[14,16],[24,15],[25,10]]}
+  ],
+  "operations": [
+    {"type":"loft","name":"Crown","sections":["Tail","Heel","Rear","Palm","Waist","Split","Wheel","Keys","Nose"]},
+    {"type":"thicken","name":"Shell","sheet":"Crown","wall":1.6}
+  ],
+  "finish": [
+    {"name":"Slot","type":"extrude","op":"cut","end":60,"profiles":[{"name":"WheelSlot","type":"rectangle","origin":[-4.5,25],"size":[9,21]}]},
+    {"name":"Divide","type":"extrude","op":"cut","end":60,"profiles":[{"name":"KeyGap","type":"rectangle","origin":[-0.55,10],"size":[1.1,55]}]},
+    {"name":"Relief","type":"extrude","op":"cut","end":60,"profiles":[{"name":"FlexGap","type":"rectangle","origin":[-26,8.5],"size":[52,0.9]}]}
+  ],
+  "step": true
+}

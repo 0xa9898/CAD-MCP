@@ -11,6 +11,7 @@
     "test": "node --test",
     "smoke": "node smoke.js",
     "smoke:sketch": "node smoke-sketch.js",
+    "smoke:surface": "node smoke-surface.js",
     "smoke:freeform": "node smoke-freeform.js"
   },
   "dependencies": {

@@ -6,7 +6,7 @@ test('NX MCP handshake, schema and validation without a license',async ()=>{
   delete process.env.NX_TRUSTED_JOURNALS;
   await session('nx10',async ({call,client})=>{
     const names = (await client.listTools()).tools.map(t=>t.name);
-    assert.deepEqual(names.sort(), ['nx10_create','nx10_edit_dimensions','nx10_freeform','nx10_info','nx10_inspect','nx10_job','nx10_mouse','nx10_sketch']);
+    assert.deepEqual(names.sort(), ['nx10_create','nx10_edit_dimensions','nx10_freeform','nx10_info','nx10_inspect','nx10_job','nx10_mouse','nx10_sketch','nx10_surface']);
     assert.equal((await call('info')).customJournals,false);
     await assert.rejects(call('job',{id:'../'}));
     await assert.rejects(call('inspect',{part:'part.prt'}));

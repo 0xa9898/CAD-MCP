@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {compileFreeform,freeformInput} from './freeform.js';
 import {sketchInput,editInput,compileSketch,compileChanges} from './sketch.js';
+import {compileSurface,surfaceInput} from './surface.js';
 import {mouseFeatures} from './mouse.js';
 import {z} from 'zod';
 import {serve, submit, localFile, required, tail} from './jobs.js';
@@ -70,7 +71,8 @@ function run({features,part,geometry,sketch,step=false}) {
         input = path.join(dir,'model.prt');
         fs.copyFileSync(source,input,fs.constants.COPYFILE_EXCL);
       }
-      const builder = fs.readFileSync(path.join(import.meta.dirname,'sketch.vb'),'utf8');
+      const builder = fs.readFileSync(path.join(import.meta.dirname,'sketch.vb'),'utf8')
+        .replace("' SURFACE METHODS",fs.readFileSync(path.join(import.meta.dirname,'surface.vb'),'utf8'));
       journal = template.replace(edit ? "' EDIT COPY" : "' FEATURES",'SketchModel.Build(p,folder)') +
         '\n' + builder.replace("' STEPS",sketch);
     } else if (geometry) {
@@ -86,9 +88,12 @@ function run({features,part,geometry,sketch,step=false}) {
     const output = {part:source && !edit ? source : required(dir,'model.prt'),
       summary:tail(required(dir,'summary.txt'),16384)};
     if (sketch) {
-      if (!/Bodies: 1\b/.test(output.summary) || !/solid=True/.test(output.summary)) throw Error('Expected one sketch-based solid');
-      output.history = fs.readFileSync(required(dir,'history.txt'),'utf8').trim().split(/\r?\n/)
-        .filter(line=>/^(Sketch|Feature|Expression|Circle) /.test(line));
+      const trace = fs.readFileSync(required(dir,'history.txt'),'utf8');
+      const visible = trace.match(/^Visible (\d+) (\d+)/m);
+      if (!visible) throw Error('No verified sketch output');
+      output.visible = {solids:Number(visible[1]),sheets:Number(visible[2])};
+      output.history = trace.trim().split(/\r?\n/)
+        .filter(line=>/^(Sketch|Feature|Expression|Circle|Pole|Envelope) /.test(line));
     }
     if (geometry) {
       const solids = output.summary.match(/solid=True/g)?.length ?? 0;
@@ -100,18 +105,20 @@ function run({features,part,geometry,sketch,step=false}) {
     }
     if (step) {
       output.step = required(dir,'model.stp');
-      verifyStep(output.step,geometry);
+      verifyStep(output.step,geometry ?? output.visible);
     }
     return output;
   });
 }
 
 const tools = [
+  ['surface','Preferred for editable curved parts. Named cubic sketch splines with local [u,v] control poles on XY, XZ or YZ planes. Offset is the omitted global coordinate in mm. Use each sketch once. Loft, mesh, sweep, bridge (near edge chord midpoints), sew, projected trim (keep is a point on the sheet), thicken, then optional sketch finish add/cut. Edit with nx10_edit_dimensions, e.g. Palm_4_Y, Palm_Offset or Shell_Wall. Poll nx10_job.',
+    surfaceInput,input=>run({sketch:compileSurface(input),step:input.step})],
   ['sketch','Preferred for editable NX parts. One native dimensioned sketch per step then extrude (start/end offsets, mm) or revolve (axis U or V through origin, degrees). First new then add/cut. Plane UV: XY, XZ or YZ. Name profiles and steps uniquely. Lengths accept numbers or previous dimensions with optional + or - term, e.g. Plate_W-Hole_X. Suffixes _X/_Y offsets (omitted for fixed origin), _W/_H, _D, _Start/_End. Poll nx10_job.',
     sketchInput,({steps,step})=>run({sketch:compileSketch(steps),step})],
-  ['edit_dimensions','Edit independent named dim_ expressions on a new copy of an nx10_sketch PRT. Pass the absolute part path and changes like [{name:"Plate_W",value:220}] without dim_ prefix. Formula-driven values follow their sources. Poll nx10_job.',
+  ['edit_dimensions','Edit independent named dim_ expressions on a new copy of an nx10_sketch or nx10_surface PRT. Pass the absolute part path and changes like [{name:"Plate_W",value:220}] without dim_ prefix. Formula-driven values follow their sources. Poll nx10_job.',
     editInput,({changes,part,step})=>run({part,step,sketch:compileChanges(changes)})],
-  ['freeform','Create named NX bodies in mm. surface: rectangular poles[row][column][x,y,z]. skin: layers of matching pole grids, first and last plus side boundaries sewn solid. Clamped uniform B-splines up to cubic. Block/cylinder optional all-edge fillet. Cut consumes target and tool, names results in NX order. RGB 0..1. Poll nx10_job.',
+  ['freeform','Direct pole grids in mm. Prefer nx10_surface for editable sketch history. surface: rectangular poles[row][column][x,y,z]. skin: layers of matching pole grids, first and last plus side boundaries sewn solid. Clamped uniform B-splines up to cubic. Block/cylinder optional all-edge fillet. Cut consumes target and tool, names results in NX order. RGB 0..1. Poll nx10_job.',
     freeformInput,freeform],
   ['mouse','Build the adult right-hand mouse with 12 bodies, sculpted grip, split buttons and ribbed wheel. Uniform scale defaults to 1 (122 x 74 x 46 mm). Poll nx10_job.',
     {scale:z.number().min(0.5).max(2).default(1),step:z.boolean().default(false)},
